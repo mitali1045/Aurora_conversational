@@ -1,119 +1,100 @@
-Aurora QA – Member Messages QA Service
+# Aurora QA – Member Messages QA Service
 
-This service exposes a small HTTP API that can answer natural-language questions about members using only the data from the assignment’s /messages endpoint.
+Welcome to Aurora QA! This service lets you ask natural-language questions about members, using only the data from the assignment’s `/messages` endpoint.
 
-Example questions:
+---
 
-“When is Layla planning her trip?”
+## What Can You Ask?
 
-“How many cars does Vikram have?”
+Here are some example questions you can try:
 
-“What are Amira’s favorite restaurants?”
+- “When is Layla planning her trip?”
+- “How many cars does Vikram have?”
+- “What are Amira’s favorite restaurants?”
 
-1. Design Overview
+---
 
-Source of truth
+## How Does It Work?
 
-All answers are inferred only from the external GET /messages endpoint provided in the task.
+**1. Data Source**
 
-Approach: retrieval + LLM
+- All answers come only from the external `/messages` endpoint provided in the assignment.
 
-Fetch messages
+**2. Approach: Retrieval + LLM**
 
-fetch_messages() (app/client.py) calls MESSAGES_URL and caches the JSON response for a short TTL to avoid repeated upstream calls.
+- **Fetching Messages:**  
+  The service fetches messages from the endpoint and caches them briefly to avoid repeated calls.
 
-Select candidate snippets
+- **Finding Relevant Snippets:**  
+  It breaks messages into sentences and scores them against your question using:
+  - Token overlap (ignoring common words)
+  - Fuzzy matching (using rapidfuzz)
+  - The top 5 most relevant sentences are selected.
 
-_candidate_snippets() (app/qa.py) flattens messages to text, splits into sentences, and scores them against the question using:
+- **LLM Reasoning:**  
+  The system sends your question and the top snippets to a Gemini model, with a strict prompt:
+  > “Use only these snippets as evidence; if they’re insufficient, say you don’t know.”
+  - The model is set to be deterministic.
+  - If the answer isn’t clearly supported by the snippets, it’s discarded.
 
-token overlap (after stopword removal)
+- **Fallback:**  
+  If there’s not enough info, you’ll get:
+  > “This information isn’t available in the messages provided.”
 
-fuzzy similarity (rapidfuzz)
+---
 
-Returns the top-K (e.g. 5) most relevant sentences.
+## API Endpoints
 
-Grounded LLM reasoning
+All endpoints are defined in `app/main.py`.
 
-_generic_llm_answer() sends the question + top-K snippets + a strict prompt to a Gemini model:
+### `GET /ask`
 
-“Use only these snippets as evidence; if they’re insufficient, say you don’t know.”
+- **Purpose:** Main endpoint for asking questions.
+- **Query Parameter:**  
+  `question` (required) – your natural-language question.
+- **Response:**  
+  `{ "answer": "..." }`  
+  or  
+  `{ "answer": "This information isn’t available in the messages provided." }`
 
-Temperature = 0 for deterministic behavior.
+### `GET /healthz`
 
-A simple token-overlap check between answer and snippets acts as a guardrail; off-topic answers are discarded.
+- **Purpose:** Health check.
+- **Response:**  
+  - `{"status": "ok", "messages": "reachable"}` if all is well.
+  - `{"status": "degraded", "error": "..."}` if there’s a problem.
 
-Fallback
+### `GET /debug/snippets`
 
-If the model can’t answer, answer_question() returns:
+- **Purpose:** See which snippets the LLM is using as evidence.
+- **Query Parameters:**  
+  - `question` (required)
+  - `k` (optional, default 5) – number of snippets to return.
+- **Response:**  
+  ```json
+  {
+    "snippets": [
+      "...",
+      "..."
+    ]
+  }
+  ```
 
-"This information isn’t available in the messages provided."
+---
 
-
-This gives a generalized solution (not hard-coded per member or question type) while still being grounded in the /messages data.
-
-2. API Endpoints
-
-All endpoints are defined in app/main.py.
-
-GET /ask
-
-Main endpoint for the assignment.
-
-Query params
-
-question – natural-language question (required)
-
-Response
-
-{ "answer": "..." }
-
-
-If the system cannot infer the answer from the messages:
-
-{ "answer": "This information isn’t available in the messages provided." }
-
-GET /healthz
-
-Simple health check:
-
-Fetches /messages and returns:
-
-{"status": "ok", "messages": "reachable"} on success, or
-
-{"status": "degraded", "error": "..."} on failure.
-
-GET /debug/snippets
-
-Debug helper to see what the LLM is using as evidence.
-
-Query params
-
-question – natural-language question (required)
-
-k – number of snippets (optional, default 5)
-
-Response
-
-{
-  "snippets": [
-    "…",
-    "…"
-  ]
-}
-
-3. Configuration
+## Configuration
 
 The service is configured via environment variables:
 
-MESSAGES_URL – URL of the assignment’s /messages endpoint
+- `MESSAGES_URL` – URL of the assignment’s `/messages` endpoint
+- `GOOGLE_API_KEY` – Gemini API key (used by google-generativeai)
+- `MESSAGES_TTL_SECONDS` (optional) – cache TTL for `/messages` (default small value)
 
-GOOGLE_API_KEY – Gemini API key (used by google-generativeai)
+---
 
-GEMINI_MODEL (optional) – defaults to gemini-1.5-flash
+## Running Locally
 
-MESSAGES_TTL_SECONDS (optional) – cache TTL for /messages (default small value)
-
-4. Running Locally
+```bash
 python -m venv .venv
 source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
 
@@ -124,24 +105,24 @@ export MESSAGES_URL="https://<host>/messages/"
 export GOOGLE_API_KEY="your-gemini-key"
 
 python -m uvicorn app.main:app --reload --port 8000
+```
 
-
-Swagger UI: http://localhost:8000/docs
+Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs)
 
 Example:
 
-GET /ask?question=When%20is%20Layla%20planning%20her%20trip%3F
+`GET /ask?question=When%20is%20Layla%20planning%20her%20trip%3F`
 
-5. Notes on Alternatives
+---
+
+## Notes on Alternatives
 
 In the design, I briefly considered:
 
-Pure rule-based extraction (car counts, trip dates, restaurants)
+- **Pure rule-based extraction** (car counts, trip dates, restaurants):  
+  Deterministic but brittle and hard to generalize to new question types.
 
-Deterministic but brittle and hard to generalize to new question types.
+- **Embedding + vector search:**  
+  Stronger semantic retrieval but extra infra overhead for this small dataset.
 
-Embedding + vector search
-
-Stronger semantic retrieval but extra infra overhead for this small dataset.
-
-The final solution uses retrieval + an LLM as a reasoning engine, constrained to the messages via top-K snippets and guardrails, which gives good coverage of natural-language questions while staying faithful to the /messages data.
+The final solution uses retrieval + an LLM as a reasoning engine, constrained to the messages via top-K snippets and guardrails, which gives good coverage of natural-language questions while staying faithful to the `/messages` data.
